@@ -157,9 +157,11 @@ export class AiAssessmentService {
       );
       const generatedQuestionResponse =
         await this.callExternalAiApi(externalApiObject);
+      // The request carries the user's token, so it is logged without it.
+      const { token: _token, ...loggableRequest } = externalApiObject;
       this.loggerService.log(
         'External AI API called successfully. request: ' +
-          JSON.stringify(externalApiObject) +
+          JSON.stringify(loggableRequest) +
           ' response: ' +
           JSON.stringify(generatedQuestionResponse),
         apiId,
@@ -388,7 +390,6 @@ export class AiAssessmentService {
   private async callExternalAiApi(
     insertObject: ExternalApiRequestObject,
   ): Promise<any> {
-    console.log('insertObject', insertObject);
     const apiUrl = this.configService.get<string>('AI_API_BASE_URL');
     if (!apiUrl) {
       throw new Error('AI_API_BASE_URL environment variable is not configured');
@@ -412,7 +413,6 @@ export class AiAssessmentService {
         'callExternalAiApi',
         insertObject.questionSetId,
       );
-      console.log('response.data', response);
       return response.data;
     } catch (error) {
       this.loggerService.error(

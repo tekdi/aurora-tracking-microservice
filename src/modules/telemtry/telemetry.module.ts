@@ -1,12 +1,11 @@
 import { Module } from '@nestjs/common';
 import { TelemetryController } from './telemetry.controller';
 import { TelemetryService } from './telemetry.service';
-import { TypeOrmModule } from '@nestjs/typeorm';
-import { Telemetry } from './entities/telemetry';
 import { LoggerService } from 'src/common/logger/logger.service';
 
+// Telemetry storage is optional: TelemetryService opens its own connection to the
+// telemetry database only when TELEMETRY_ENABLED=true.
 @Module({
-  imports: [TypeOrmModule.forFeature([Telemetry], 'telemetryDB')],
   controllers: [TelemetryController],
   providers: [TelemetryService, LoggerService],
   exports: [TelemetryService],
