@@ -5,7 +5,6 @@ import {
   ApiInternalServerErrorResponse,
   ApiBadRequestResponse,
 } from '@nestjs/swagger';
-import { Telemetry } from './entities/telemetry';
 import { Request, Response } from 'express';
 
 @Controller('telemetry')
@@ -17,14 +16,11 @@ export class TelemetryController {
   @ApiBadRequestResponse({ description: 'Bad Request.' })
   @Post()
   async addEventLog(
-    @Body() createTelemetryDto: Partial<Telemetry>,
+    @Body() createTelemetryDto: any,
     @Res() response: Response,
     @Req() request: Request,
   ) {
-    // Telemetry ingestion is deprecated; endpoint kept for frontend compatibility.
-    // Always acknowledge success without touching the service/DB.
-    return response
-      .status(200)
-      .json({ message: 'Telemetry log created successfully' });
+    // Stores the events when telemetry storage is configured; otherwise only acknowledges.
+    return this.telemetryService.addTelemetryLog(createTelemetryDto, response, request);
   }
 }

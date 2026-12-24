@@ -25,15 +25,14 @@ import { KafkaService } from 'src/kafka/kafka.service';
 import { AiAssessment } from '../ai_assessment/entities/ai-assessment-entity';
 import { AnswerSheetSubmissions } from 'src/modules/answer_sheet_submissions/entities/answer-sheet-submissions-entity';
 import { AnswerSheetSubmissionsService } from 'src/modules/answer_sheet_submissions/answer_sheet_submissions.service';
-import { In, Not } from 'typeorm';
-import * as multiAttemptConfig from './multi-attempt-assessments.json';
+import { In, IsNull, Not } from 'typeorm';
+import { parseMultiAttemptIds } from './multi-attempt-assessments';
 
-// shortcut: hardcoded contentId allowlist (multi-attempt assessments); replace with an assessment-level config flag.
-const MULTI_ATTEMPT_CONTENT_IDS: string[] = multiAttemptConfig.contentIds;
 
 @Injectable()
 export class TrackingAssessmentService {
   private ttl;
+  private readonly multiAttemptContentIds: string[];
   constructor(
     @InjectRepository(AssessmentTracking)
     private assessmentTrackingRepository: Repository<AssessmentTracking>,
@@ -51,6 +50,11 @@ export class TrackingAssessmentService {
     private readonly answerSheetSubmissionsService: AnswerSheetSubmissionsService,
   ) {
     this.ttl = this.configService.get('TTL');
+    // Standalone assessments allow one attempt, except these content IDs.
+    // Default: the SCP Eligibility Tests; MULTI_ATTEMPT_ASSESSMENT_IDS replaces the list.
+    this.multiAttemptContentIds = parseMultiAttemptIds(
+      this.configService.get<string>('MULTI_ATTEMPT_ASSESSMENT_IDS'),
+    );
   }
 
   public async getAssessmentTrackingDetails(
@@ -269,6 +273,7 @@ export class TrackingAssessmentService {
       if (createAssessmentTrackingDto.submitedBy == 'Manual') {
         const existingRecord = await this.assessmentTrackingRepository.findOne({
           where: {
+            tenantId,
             userId: createAssessmentTrackingDto.userId,
             contentId: createAssessmentTrackingDto.contentId,
             courseId: createAssessmentTrackingDto.courseId,
@@ -283,19 +288,22 @@ export class TrackingAssessmentService {
             ...createAssessmentTrackingDto,
           };
           newRecord.assessmentTrackingId = existingRecord.assessmentTrackingId;
-          console.log('newRecord: ', newRecord);
           result = await this.assessmentTrackingRepository.save(newRecord);
           this.loggerService.log(
             'Assessment updated successfully.',
             apiId,
             createAssessmentTrackingDto.userId,
           );
-        }
-        //check in assessmentTrackingScoreDetailRepository all records and delete the same
-        let existingScoreDetails =
+          // Replace the earlier (AI) score details with the ones in this submission.
           await this.assessmentTrackingScoreDetailRepository.delete({
             assessmentTrackingId: existingRecord.assessmentTrackingId,
           });
+        } else {
+          // No earlier record (e.g. no AI result yet): save the manual submission as a new record.
+          result = await this.assessmentTrackingRepository.save(
+            createAssessmentTrackingDto,
+          );
+        }
       } else {
         const { userId, courseId, contentId, unitId } =
           createAssessmentTrackingDto;
@@ -303,10 +311,10 @@ export class TrackingAssessmentService {
         // if any of the three differs, duplicates are allowed.
         const isStandalone = contentId === unitId && unitId === courseId;
         const multiAttemptAllowed =
-          MULTI_ATTEMPT_CONTENT_IDS.includes(contentId);
+          this.multiAttemptContentIds.includes(contentId);
         if (isStandalone && multiAttemptAllowed) {
           this.loggerService.log(
-            `Multi-attempt allowed (hardcoded list), skipping duplicate check: course=${courseId}, content=${contentId}, unit=${unitId}`,
+            `Multi-attempt allowed (MULTI_ATTEMPT_ASSESSMENT_IDS), skipping duplicate check: course=${courseId}, content=${contentId}, unit=${unitId}`,
             apiId,
             userId,
           );
@@ -358,7 +366,7 @@ export class TrackingAssessmentService {
                 score: dataItem?.score,
                 maxScore: dataItem?.item?.maxscore,
                 queTitle: dataItem?.item?.title,
-                feedback: dataItem?.resvalues[0]?.AI_suggestion,
+                feedback: dataItem?.resvalues?.[0]?.AI_suggestion,
               });
             }
           }
@@ -696,38 +704,10 @@ export class TrackingAssessmentService {
       if(searchFilter?.courseId && searchFilter?.unitId && searchFilter?.contentId) 
       {
       let output_result = [];
-      let contentIdArray = searchFilter?.contentId;
-      let contentId_text = '';
-      for (let i = 0; i < contentIdArray.length; i++) {
-        let contentId = contentIdArray[i];
-        if (i == 0) {
-          contentId_text = `${contentId_text}'${contentId}'`;
-        } else {
-          contentId_text = `${contentId_text},'${contentId}'`;
-        }
-      }
-      //courseId
-      let courseIdArray = searchFilter?.courseId;
-      let courseId_text = '';
-      for (let i = 0; i < courseIdArray.length; i++) {
-        let courseId = courseIdArray[i];
-        if (i == 0) {
-          courseId_text = `${courseId_text}'${courseId}'`;
-        } else {
-          courseId_text = `${courseId_text},'${courseId}'`;
-        }
-      }
-      //unitId
-      let unitIdArray = searchFilter?.unitId;
-      let unitId_text = '';
-      for (let i = 0; i < unitIdArray.length; i++) {
-        let unitId = unitIdArray[i];
-        if (i == 0) {
-          unitId_text = `${unitId_text}'${unitId}'`;
-        } else {
-          unitId_text = `${unitId_text},'${unitId}'`;
-        }
-      }
+      // Bound as array parameters ($3-$5) instead of being pasted into the SQL text.
+      const contentIdArray: string[] = searchFilter?.contentId ?? [];
+      const courseIdArray: string[] = searchFilter?.courseId ?? [];
+      const unitIdArray: string[] = searchFilter?.unitId ?? [];
       let userIdArray = searchFilter?.userId;
       for (let i = 0; i < userIdArray.length; i++) {
         let userId = userIdArray[i];
@@ -753,9 +733,9 @@ export class TrackingAssessmentService {
               WHERE 
               "evaluatedBy" IS DISTINCT FROM 'AI' AND
               "userId" = $1 
-                  AND "courseId" IN (${courseId_text}) 
-                  AND "unitId" IN (${unitId_text}) 
-                  AND "contentId" IN (${contentId_text}) 
+                  AND "courseId" = ANY($3::text[]) 
+                  AND "unitId" = ANY($4::text[]) 
+                  AND "contentId" = ANY($5::text[]) 
                   AND "tenantId" = $2
           )
           SELECT 
@@ -776,7 +756,7 @@ export class TrackingAssessmentService {
               latest_assessment
           WHERE 
               row_num = 1;`,
-          [userId, tenantId],
+          [userId, tenantId, courseIdArray, unitIdArray, contentIdArray],
         );
         for (let j = 0; j < result.length; j++) {
           let temp_result = result[j];
@@ -1115,10 +1095,12 @@ export class TrackingAssessmentService {
 
       const [result, total] =
         await this.assessmentTrackingRepository.findAndCount({
-          where: {
-            ...whereClause,
-            showFlag: Not(false),
-          },
+          // Hidden only when showFlag is explicitly false. Most rows have
+          // showFlag NULL, and "showFlag" <> false alone would skip them too.
+          where: [
+            { ...whereClause, showFlag: Not(false) },
+            { ...whereClause, showFlag: IsNull() },
+          ],
           order: orderOption,
           skip: offset,
           take: limit,

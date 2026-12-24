@@ -209,6 +209,37 @@ export class UserCertificateService {
         tenantId: tenantId,
       });
 
+      // Filter keys are put into the SQL as column names, so only known columns are allowed.
+      const allowedFilterKeys = [
+        'usercertificateId',
+        'userId',
+        'courseId',
+        'certificateId',        'createdOn',
+
+        'status',
+        'issuedOn',
+        'createdOn',
+        'updatedOn',
+        'createdBy',
+        'completedOn',
+        'completionPercentage',
+      ];
+      // tenantId always comes from the header. A tenantId filter is ignored: it would reuse the
+      // :tenantId parameter name and replace the header value, exposing another tenant's records.
+      delete filters.tenantId;
+      const invalidKeys = Object.keys(filters).filter(
+        (key) => !allowedFilterKeys.includes(key),
+      );
+      if (invalidKeys.length > 0) {
+        return APIResponse.error(
+          response,
+          apiId,
+          `Invalid filter key(s): ${invalidKeys.join(', ')}`,
+          'BAD_REQUEST',
+          HttpStatus.BAD_REQUEST,
+        );
+      }
+
       // Dynamically build query based on filters object
       Object.keys(filters).forEach((key) => {
         const value = filters[key];

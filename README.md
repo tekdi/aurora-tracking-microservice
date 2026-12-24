@@ -1,74 +1,262 @@
-<p align="center">
-  <a href="http://nestjs.com/" target="blank"><img src="https://nestjs.com/img/logo-small.svg" width="200" alt="Nest Logo" /></a>
-</p>
+# Aurora Tracking Service
 
-[circleci-image]: https://img.shields.io/circleci/build/github/nestjs/nest/master?token=abc123def456
-[circleci-url]: https://circleci.com/gh/nestjs/nest
+Tracks learning progress for Aurora:
 
-  <p align="center">A progressive <a href="http://nodejs.org" target="_blank">Node.js</a> framework for building efficient and scalable server-side applications.</p>
-    <p align="center">
-<a href="https://www.npmjs.com/~nestjscore" target="_blank"><img src="https://img.shields.io/npm/v/@nestjs/core.svg" alt="NPM Version" /></a>
-<a href="https://www.npmjs.com/~nestjscore" target="_blank"><img src="https://img.shields.io/npm/l/@nestjs/core.svg" alt="Package License" /></a>
-<a href="https://www.npmjs.com/~nestjscore" target="_blank"><img src="https://img.shields.io/npm/dm/@nestjs/common.svg" alt="NPM Downloads" /></a>
-<a href="https://circleci.com/gh/nestjs/nest" target="_blank"><img src="https://img.shields.io/circleci/build/github/nestjs/nest/master" alt="CircleCI" /></a>
-<a href="https://coveralls.io/github/nestjs/nest?branch=master" target="_blank"><img src="https://coveralls.io/repos/github/nestjs/nest/badge.svg?branch=master#9" alt="Coverage" /></a>
-<a href="https://discord.gg/G7Qnnhy" target="_blank"><img src="https://img.shields.io/badge/discord-online-brightgreen.svg" alt="Discord"/></a>
-<a href="https://opencollective.com/nest#backer" target="_blank"><img src="https://opencollective.com/nest/backers/badge.svg" alt="Backers on Open Collective" /></a>
-<a href="https://opencollective.com/nest#sponsor" target="_blank"><img src="https://opencollective.com/nest/sponsors/badge.svg" alt="Sponsors on Open Collective" /></a>
-  <a href="https://paypal.me/kamilmysliwiec" target="_blank"><img src="https://img.shields.io/badge/Donate-PayPal-ff3f59.svg"/></a>
-    <a href="https://opencollective.com/nest#sponsor"  target="_blank"><img src="https://img.shields.io/badge/Support%20us-Open%20Collective-41B883.svg" alt="Support us"></a>
-  <a href="https://twitter.com/nestframework" target="_blank"><img src="https://img.shields.io/twitter/follow/nestframework.svg?style=social&label=Follow"></a>
-</p>
-  <!--[![Backers on Open Collective](https://opencollective.com/nest/backers/badge.svg)](https://opencollective.com/nest#backer)
-  [![Sponsors on Open Collective](https://opencollective.com/nest/sponsors/badge.svg)](https://opencollective.com/nest#sponsor)-->
+- **Content progress**: Sunbird player events (START, END, PROGRESS) per user, course, unit and content. Content is **Completed** once an END event exists, **In progress** once a START exists, otherwise **Not started**. PROGRESS events store the resume position.
+- **Assessments**: attempts and scores, with per-question details. Submissions can come from the online player (`Online`), the AI evaluator (`AI`) or a teacher (`Manual`, which replaces an AI result).
+- **Course enrolment and completion**: one record per user and course (`enrolled` → `completed` → `viewCertificate`).
+- **Certificates**: issued as verifiable credentials through Sunbird RC, rendered to HTML or PDF.
+- **AI question generation and offline answer sheets**: tracks requests sent to the AI service and their status.
 
-## Description
+- **Framework**: NestJS (TypeScript)
+- **Database**: PostgreSQL with TypeORM
+- **Optional**: Kafka (assessment, content tracking and course status events for reporting), Sunbird RC, the AI service
+- **API docs**: Swagger at `http://localhost:3000/api-docs`
 
-[Nest](https://github.com/nestjs/nest) framework TypeScript starter repository.
+## Data model
 
-## Installation
+| Table | What it holds |
+|---|---|
+| `content_tracking` | One row per user, course, unit and content (with `resumeData`) |
+| `content_tracking_details` | The player events (START, END …) for a content tracking row |
+| `assessment_tracking` | One row per assessment attempt: scores, time spent, `evaluatedBy` (`Online`, `AI`, `Manual`) |
+| `assessment_tracking_score_detail` | Per-question score, pass, response and feedback for an attempt |
+| `user_course_certificate` | Enrolment, completion and certificate status per user and course |
+| `assessment_generate_tracker` | AI question-set generation requests and their status |
+| `answersheet_submissions` | Uploaded offline answer sheets sent for AI evaluation |
+| `RolePermission` | Role-permission module (not enforced) |
 
+## API overview
+
+All routes are under the `/v1/tracking` prefix. Most need a `tenantid: <tenant-id>` header.
+
+| Path | Purpose |
+|---|---|
+| `POST /v1/tracking/content/create`, `search`, `search/status`, `course/status`, `unit/status`, `list`, `course/inprogress`; `GET read/:id`; `DELETE delete/:id` | Content progress |
+| `POST /v1/tracking/assessment/create`, `search`, `search/status`, `list`, `offline-assessment-status`, `update/:id`; `GET read/:id`; `DELETE delete/:id` | Assessment attempts and scores |
+| `POST /v1/tracking/user_certificate/status/create`, `status/update`, `status/get`, `status/search`, `import/user` | Enrolment and completion status |
+| `/v1/tracking/certificate/...` | Issue and render certificates (Sunbird RC) |
+| `/v1/tracking/ai-assessment/...`, `/v1/tracking/answer-sheet-submissions/...` | AI question generation and offline answer sheets |
+| `POST /v1/tracking/telemetry` | Player telemetry events; stored only when `TELEMETRY_ENABLED=true` (see below) |
+
+### Assessment attempts
+A **standalone** assessment (where `courseId`, `unitId` and `contentId` are the same) allows **one attempt**; a second one is rejected. By default the Second Chance Program Eligibility Tests allow more attempts (built-in list in `src/modules/tracking_assessment/multi-attempt-assessments.ts`). Set `MULTI_ATTEMPT_ASSESSMENT_IDS` (comma-separated) to replace that list. Assessments inside a course or unit allow any number of attempts; the best score is used.
+
+### Telemetry (optional)
+`POST /v1/tracking/telemetry` receives Sunbird player telemetry events. Storing them is switched on and off with one setting in `.env`:
+
+- `TELEMETRY_ENABLED=false` (default): telemetry is not required. The endpoint only acknowledges requests and no telemetry database is needed.
+- `TELEMETRY_ENABLED=true`: events are stored in a **separate** telemetry database. Create that database, run `database/telemetry/create-telemetry-table.sql` against it once, and fill in the `TELEMETRY_POSTGRES_*` settings. If the telemetry database is unreachable, the service still starts and logs an error.
+
+## Setup
+
+### Prerequisites
+- **Node.js** 22 (the version the Dockerfile uses) and npm
+- **PostgreSQL** 13 or higher (the tables use the built-in `gen_random_uuid()`), with these **manual prerequisites** (a DBA or developer does them; `db:setup` never creates databases or users):
+  - an **existing, empty database** for this service;
+  - a PostgreSQL user that can connect to it and create tables, types and indexes in it.
+- **PostgreSQL client tools** on your `PATH`, used only by `npm run db:setup`:
+  - `psql` for a plain SQL dump,
+  - `pg_restore` for a custom, tar or directory dump.
+
+  Use the **same major version as your PostgreSQL server** (and not older than the `pg_dump` that produced the dump). A newer `pg_restore` can fail against an older server, for example `pg_restore` 17 against PostgreSQL 16 fails with `unrecognized configuration parameter "transaction_timeout"`. Install them with `sudo apt install postgresql-client-<version>` (Debian/Ubuntu), `brew install libpq` (macOS) or the PostgreSQL installer (Windows). Check with `psql --version` / `pg_restore --version`.
+- Optional: Kafka (reporting events), Sunbird RC (certificates), the AI service (AI question generation and answer-sheet evaluation), and Chrome for Puppeteer (certificate PDFs; the Docker image installs it)
+
+### First-time setup
 ```bash
-$ npm install
+# Clone your fork of tekdi/aurora-tracking-microservice
+git clone https://github.com/<your-account>/aurora-tracking-microservice.git
+cd aurora-tracking-microservice
+
+# Install dependencies
+npm install --legacy-peer-deps
+
+# Create your environment file, then set the POSTGRES_* values
+cp .env.example .env
+
+# Initialize the database (one time only)
+npm run db:setup
+
+# Start the service (port 3000)
+npm run start:dev
 ```
 
-## Running the app
+When the service is up, the log shows `Nest application successfully started`.
 
+### Subsequent starts
 ```bash
-# development
-$ npm run start
-
-# watch mode
-$ npm run start:dev
-
-# production mode
-$ npm run start:prod
+npm run start:dev
 ```
 
-## Test
+You do **not** need to run `npm run db:setup` again. Running it again is safe: it detects the existing tables and makes no changes.
 
-```bash
-# unit tests
-$ npm run test
+## Database setup (`npm run db:setup`)
 
-# e2e tests
-$ npm run test:e2e
+`db:setup` initializes an **empty** PostgreSQL database from the product database dump (schema + default records). It is meant for **first-time initialization only**. It is a separate, explicit command: the application never imports the dump, runs migrations or synchronizes the schema on startup (`synchronize` stays `false`).
 
-# test coverage
-$ npm run test:cov
+> **Safety rule:** `db:setup` may create state in an empty database, but it never modifies or destroys existing state. It never drops, truncates, alters, repairs, re-creates, migrates or seeds an existing database. The only statements it sends, apart from the restore itself, are read-only catalog queries and advisory-lock calls.
+
+It uses the same connection settings as TypeORM (`POSTGRES_HOST`, `POSTGRES_PORT`, `POSTGRES_DATABASE`, `POSTGRES_USERNAME`, `POSTGRES_PASSWORD`, read through `src/database/data-source.ts`).
+
+### What it does
+1. Validates the `POSTGRES_*` environment variables. `POSTGRES_PORT` is optional and defaults to `5432`.
+2. Connects to the database.
+3. Looks for existing application tables. **If any exist, it stops here and changes nothing.**
+4. Validates the dump and checks that `psql` / `pg_restore` is installed.
+5. Takes a PostgreSQL advisory lock so that only one `db:setup` runs at a time against the database, then **checks again for existing tables**.
+6. Restores the dump in a **single transaction**: either everything is imported or nothing is.
+7. Verifies that tables were created and reports the state of the TypeORM migration history.
+
+### Existing databases are never modified
+If the database contains **even one** application table or view, in **any** non-system schema (not only `public`), `db:setup` skips initialization completely:
+
+```text
+Checking existing database tables...
+Existing application tables detected:
+  - public.content_tracking
+
+Database already contains tables.
+Skipping initialization to protect existing data.
+
+No database changes have been made.
 ```
 
-## Support
+This also applies when the database is only partially initialized, is missing some tables, has a different or older schema, contains unexpected tables, or contains only the `migrations` table. In all of these cases `db:setup` does not import the dump, create or alter tables, run migrations or seeds, insert, update or delete records, or drop or truncate anything.
 
-Nest is an MIT-licensed open source project. It can grow thanks to the sponsors and support by the amazing backers. If you'd like to join them, please [read more here](https://docs.nestjs.com/support).
+**Partially initialized or outdated databases need manual DBA intervention.** A DBA decides how to bring them up to date (for example with reviewed TypeORM migrations) or whether to start again with a new empty database. `db:setup` will not attempt it.
 
-## Stay in touch
+These are not counted as application tables: PostgreSQL system schemas (`pg_catalog`, `information_schema`, `pg_toast*`, `pg_temp_*`) and tables owned by extensions (for example PostGIS `spatial_ref_sys`).
 
-- Author - [Kamil Myśliwiec](https://kamilmysliwiec.com)
-- Website - [https://nestjs.com](https://nestjs.com/)
-- Twitter - [@nestframework](https://twitter.com/nestframework)
+To initialize from scratch, point `POSTGRES_DATABASE` at a **new empty database** that you created yourself. `db:setup` never drops or resets a database.
 
-## License
+### Database dump
+| | |
+|---|---|
+| Location | `database/init/` |
+| Expected name | exactly **one** of `init-db.sql`, `init-db.dump`, `init-db.tar` or the directory `init-db/` |
+| Supported formats | plain SQL (restored with `psql`), custom `-Fc`, tar `-Ft` or directory `-Fd` (restored with `pg_restore`) |
+| Format detection | automatic, from the file contents (`PGDMP` header = custom, tar header = tar, directory with `toc.dat` = directory, anything else = plain SQL) |
 
-Nest is [MIT licensed](LICENSE).
-#Testing
+The tracking dump contains the eight service tables (`content_tracking`, `content_tracking_details`, `assessment_tracking`, `assessment_tracking_score_detail`, `user_course_certificate`, `assessment_generate_tracker`, `answersheet_submissions`, `RolePermission`), the `evaluation_type` and `status_type` enum types, the content tracking indexes and the TypeORM `migrations` table with its records. It has no default records and no user data.
+
+The product dump is committed as `database/init/init-db.dump` (custom format, produced with `pg_dump` 15 from a database built by `npm run migration:run`, so it can be restored with `pg_restore` 15 or newer).
+
+**Producing or replacing the dump.** No code change is needed. Put the new file in `database/init/` under one of the expected names and remove the old one: if more than one candidate exists, `db:setup` refuses to guess. To produce it, run the migrations on a new empty database, then dump that database:
+
+```bash
+# 1. Build the schema on a new empty database (use the oldest PostgreSQL version you support, e.g. 15)
+POSTGRES_DATABASE=<empty_db> npm run migration:run
+
+# 2. Custom format (recommended: compressed, restored with pg_restore)
+pg_dump --format=custom --no-owner --no-privileges -d <empty_db> -f database/init/init-db.dump
+
+#    or plain SQL (restored with psql)
+pg_dump --format=plain --no-owner --no-privileges -d <empty_db> -f database/init/init-db.sql
+```
+
+Dump requirements:
+- It must contain the **schema and the default records** of a single database. Do not use `--create` or `--clean`, and use `pg_dump`, not `pg_dumpall`.
+- It must be restorable in **one transaction**. Avoid `CREATE INDEX CONCURRENTLY`, `\connect` and other statements that cannot run inside a transaction block.
+- Plain SQL dumps must not be gzip-compressed.
+- It should include the TypeORM `migrations` table and its rows (see below).
+- It must not contain real user or session data.
+
+`pg_restore` is run with `--no-owner --no-privileges`, so restored objects belong to `POSTGRES_USERNAME`. A plain SQL dump is executed exactly as written, so produce it with `--no-owner --no-privileges`.
+
+**Optional overrides** (in `.env`):
+
+| Variable | Purpose |
+|---|---|
+| `DB_SETUP_DUMP_PATH` | Use a dump at another path instead of `database/init/init-db.*` |
+| `DB_SETUP_DUMP_FORMAT` | Force `plain`, `custom`, `tar` or `directory` instead of auto-detection |
+| `DB_SETUP_LOCK_TIMEOUT_SECONDS` | How long to wait for another running `db:setup` (default `300`) |
+
+### TypeORM migrations
+- `db:setup` **never runs migrations**, and `synchronize` stays `false`.
+- The dump should include the TypeORM migrations table (`migrations`) with one row for **every migration whose changes are already in the dump**. Without it, `npm run migration:run` would try to replay every migration in `src/migrations` on top of the restored schema.
+- After a restore, `db:setup` compares the recorded migrations with the migration files in `src/migrations`. It prints a warning when the table is missing or when migrations are not recorded, and it never runs them.
+
+### Future upgrades
+Database upgrades for existing installations are **not** handled by `db:setup`. They are done intentionally with the existing TypeORM commands:
+
+```bash
+npm run migration:create   # start a new, empty migration file in src/migrations
+npm run migration:run      # apply pending migrations (take a backup first)
+npm run migration:revert   # roll back the last migration
+```
+
+The first migration (`CreateTrackingTables`) only creates what is missing, so running it against a database that already has the tables changes nothing; it just records the migration as done. The second (`AddTrackingIndexes`) adds the content tracking indexes. On a large existing database, creating them blocks writes to those tables while they are built, so run it on QA/production at a quiet time.
+
+When a release adds migrations, regenerate the dump (with the new `migrations` rows) so new installations start at the latest schema.
+
+### Exit codes
+| Code | Meaning |
+|---|---|
+| 0 | Initialized, or skipped because tables already exist |
+| 2 | Invalid configuration (missing or invalid environment variables) |
+| 3 | Cannot connect to PostgreSQL |
+| 4 | Dump missing or invalid |
+| 5 | `psql` / `pg_restore` not installed |
+| 6 | Timed out waiting for another `db:setup` run |
+| 7 | Restore failed (rolled back) |
+| 8 | Restore reported success but created no tables |
+| 1 | Unexpected error |
+
+### Troubleshooting
+| Symptom | Cause / fix |
+|---|---|
+| `POSTGRES_… is not set` | Create `.env` from `.env.example` and fill in the `POSTGRES_*` values. |
+| `ECONNREFUSED` / `timeout` | PostgreSQL is not running, or the host or port is wrong. Check with `pg_isready -h <host> -p <port>`. |
+| `password authentication failed` | Wrong `POSTGRES_USERNAME` / `POSTGRES_PASSWORD`. |
+| `database "…" does not exist` | Create it first (e.g. `createdb tracking`). `db:setup` does not create databases. |
+| `permission denied for schema public` / `must be owner of …` | Grant the user rights on the database or schema (PostgreSQL 15+: `GRANT CREATE ON SCHEMA public TO <user>;`), or regenerate a plain dump with `--no-owner --no-privileges`. |
+| `role "…" does not exist` | The plain SQL dump contains ownership or grants. Regenerate it with `--no-owner --no-privileges`. |
+| `Database dump not found` | Add `database/init/init-db.{sql,dump,tar}` (or `init-db/`), or set `DB_SETUP_DUMP_PATH`. |
+| `More than one database dump found` | Keep only one `init-db.*` in `database/init/`. |
+| `"psql"` / `"pg_restore" was not found` | Install the PostgreSQL client tools (see Prerequisites). |
+| `unrecognized configuration parameter "transaction_timeout"` | Your `pg_restore` is newer than the PostgreSQL server. Use client tools with the same major version as the server. |
+| `unsupported version (…) in file header` / `invalid command \restrict` | Your `pg_restore` / `psql` is older than the `pg_dump` that created the dump (15). Use client tools 15 or newer, matching your server's major version. |
+| `Database restore failed` | Read the PostgreSQL error printed above it. The restore was rolled back, so fix the cause and run `npm run db:setup` again. |
+| `Existing application tables detected` but you expected a fresh install | `POSTGRES_DATABASE` points to a database that is not empty. Use a new empty database. |
+| `Another db:setup run is in progress` | Another run against the same database holds the lock. Wait for it to finish; your run will then detect its tables and skip. |
+
+### Running the db:setup tests
+```bash
+npm run test:db-setup          # unit tests (no database needed)
+
+# Optional integration tests against a THROWAWAY PostgreSQL. Never point them at a shared server.
+docker run --rm -d --name db-setup-it -e POSTGRES_PASSWORD=it -p 127.0.0.1:55432:5432 postgres:16-alpine
+DB_SETUP_IT_ADMIN_URL=postgres://postgres:it@127.0.0.1:55432/postgres npm run test:db-setup
+```
+
+**The integration tests retain their temporary databases.** Each test creates its own database named `db_setup_it_<8 hex characters>`, and the tests **never delete any database automatically**. At the end of the run they print the list of databases they created, with a ready-made `DROP DATABASE` statement for each. Deleting them is a deliberate manual decision: check that you are connected to the same **test** server first. **Never run those statements against a production database.** For a throwaway container, removing the container (`docker rm -f db-setup-it`) also discards its databases.
+
+## Environment variables
+
+See `.env.example` for the full list. The minimum:
+
+```bash
+# Database (required)
+POSTGRES_HOST=localhost
+POSTGRES_PORT=5432
+POSTGRES_DATABASE=tracking
+POSTGRES_USERNAME=postgres
+POSTGRES_PASSWORD=your_password
+
+# Cache time-to-live for read endpoints (milliseconds)
+TTL=60000
+
+# Kafka (optional)
+KAFKA_ENABLED=false
+```
+
+Certificates need the Sunbird RC settings (`RC_*`, `CERTIFICATE_ISSUER_DID`, `SCHEMA_ID`, `VERIFICATION_SCHEMA_*`), and AI features need `AI_API_BASE_URL`, `TOKEN`, `MIDDLEWARE_SERVICE_BASE_URL` and `AWS_BUCKET_NAME`. Without them the service still starts; only those features fail.
+
+The service always listens on port 3000 (set in `src/main.ts`). The user, event and attendance services also use port 3000: to run them on one machine, run some of them in Docker with a different host port (for example `-p 3004:3000`).
+
+Never commit `.env`.
+
+## Tests
+```bash
+npm run test
+```

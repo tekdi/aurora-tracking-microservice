@@ -442,38 +442,10 @@ export class TrackingContentService {
       }
 
       let output_result = [];
-      let contentIdArray = searchFilter?.contentId;
-      let contentId_text = '';
-      for (let i = 0; i < contentIdArray.length; i++) {
-        let contentId = contentIdArray[i];
-        if (i == 0) {
-          contentId_text = `${contentId_text}'${contentId}'`;
-        } else {
-          contentId_text = `${contentId_text},'${contentId}'`;
-        }
-      }
-      //courseId
-      let courseIdArray = searchFilter?.courseId;
-      let courseId_text = '';
-      for (let i = 0; i < courseIdArray.length; i++) {
-        let courseId = courseIdArray[i];
-        if (i == 0) {
-          courseId_text = `${courseId_text}'${courseId}'`;
-        } else {
-          courseId_text = `${courseId_text},'${courseId}'`;
-        }
-      }
-      //unitId
-      let unitIdArray = searchFilter?.unitId;
-      let unitId_text = '';
-      for (let i = 0; i < unitIdArray.length; i++) {
-        let unitId = unitIdArray[i];
-        if (i == 0) {
-          unitId_text = `${unitId_text}'${unitId}'`;
-        } else {
-          unitId_text = `${unitId_text},'${unitId}'`;
-        }
-      }
+      // Bound as array parameters ($3-$5) instead of being pasted into the SQL text.
+      const contentIdArray: string[] = searchFilter?.contentId ?? [];
+      const courseIdArray: string[] = searchFilter?.courseId ?? [];
+      const unitIdArray: string[] = searchFilter?.unitId ?? [];
       let userIdArray = searchFilter?.userId;
       for (let ii = 0; ii < userIdArray.length; ii++) {
         let userId = userIdArray[ii];
@@ -497,9 +469,9 @@ export class TrackingContentService {
                   content_tracking
               WHERE 
                   "userId" = $1 
-                  AND "courseId" IN (${courseId_text}) 
-                  AND "unitId" IN (${unitId_text}) 
-                  AND "contentId" IN (${contentId_text})
+                  AND "courseId" = ANY($3::text[]) 
+                  AND "unitId" = ANY($4::text[]) 
+                  AND "contentId" = ANY($5::text[])
                   AND "tenantId" = $2
           )
           SELECT 
@@ -518,7 +490,7 @@ export class TrackingContentService {
               latest_content
           WHERE 
               row_num = 1;`,
-          [userId, tenantId],
+          [userId, tenantId, courseIdArray, unitIdArray, contentIdArray],
         );
         //find out details
         let output_result_details = [];
