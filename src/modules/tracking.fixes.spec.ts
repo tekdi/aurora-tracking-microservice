@@ -1,6 +1,7 @@
 import { TrackingContentService } from './tracking_content/tracking_content.service';
 import { TrackingAssessmentService } from './tracking_assessment/tracking_assessment.service';
 import { UserCertificateService } from './user_certificate/user_certificate.service.';
+import { DEFAULT_MULTI_ATTEMPT_ASSESSMENT_IDS, parseMultiAttemptIds } from './tracking_assessment/multi-attempt-assessments';
 
 // Tests for the Aurora cleanup fixes. No database is used: repositories and the
 // DataSource are replaced with jest mocks.
@@ -104,6 +105,21 @@ describe('createAssessmentTracking', () => {
     await build(existing, repo(), { MULTI_ATTEMPT_ASSESSMENT_IDS: 'do_9, do_1' })
       .createAssessmentTracking({ tenantId: TENANT }, dto() as any, allowed);
     expect(allowed.status).toHaveBeenCalledWith(201);
+  });
+
+  it('SCP Eligibility Tests allow a second attempt by default (no env set)', async () => {
+    const scpTest = 'do_214641047237533696112403';
+    const existing = repo({ findOne: jest.fn().mockResolvedValue({ assessmentTrackingId: 'old' }) });
+    const allowed = res();
+    await build(existing, repo())
+      .createAssessmentTracking({ tenantId: TENANT }, dto({ courseId: scpTest, unitId: scpTest, contentId: scpTest }) as any, allowed);
+    expect(allowed.status).toHaveBeenCalledWith(201);
+  });
+
+  it('MULTI_ATTEMPT_ASSESSMENT_IDS replaces the default list', () => {
+    expect(parseMultiAttemptIds('')).toEqual(DEFAULT_MULTI_ATTEMPT_ASSESSMENT_IDS);
+    expect(DEFAULT_MULTI_ATTEMPT_ASSESSMENT_IDS).toHaveLength(16);
+    expect(parseMultiAttemptIds(' do_9 , do_8 ')).toEqual(['do_9', 'do_8']);
   });
 });
 

@@ -26,6 +26,7 @@ import { AiAssessment } from '../ai_assessment/entities/ai-assessment-entity';
 import { AnswerSheetSubmissions } from 'src/modules/answer_sheet_submissions/entities/answer-sheet-submissions-entity';
 import { AnswerSheetSubmissionsService } from 'src/modules/answer_sheet_submissions/answer_sheet_submissions.service';
 import { In, IsNull, Not } from 'typeorm';
+import { parseMultiAttemptIds } from './multi-attempt-assessments';
 
 
 @Injectable()
@@ -49,14 +50,11 @@ export class TrackingAssessmentService {
     private readonly answerSheetSubmissionsService: AnswerSheetSubmissionsService,
   ) {
     this.ttl = this.configService.get('TTL');
-    // Standalone assessments allow one attempt, except the content IDs listed here
-    // (comma-separated). Empty by default.
-    this.multiAttemptContentIds = (
-      this.configService.get<string>('MULTI_ATTEMPT_ASSESSMENT_IDS') || ''
-    )
-      .split(',')
-      .map((id) => id.trim())
-      .filter(Boolean);
+    // Standalone assessments allow one attempt, except these content IDs.
+    // Default: the SCP Eligibility Tests; MULTI_ATTEMPT_ASSESSMENT_IDS replaces the list.
+    this.multiAttemptContentIds = parseMultiAttemptIds(
+      this.configService.get<string>('MULTI_ATTEMPT_ASSESSMENT_IDS'),
+    );
   }
 
   public async getAssessmentTrackingDetails(

@@ -40,7 +40,7 @@ All routes are under the `/v1/tracking` prefix. Most need a `tenantid: <tenant-i
 | `POST /v1/tracking/telemetry` | Player telemetry events; stored only when `TELEMETRY_ENABLED=true` (see below) |
 
 ### Assessment attempts
-A **standalone** assessment (where `courseId`, `unitId` and `contentId` are the same) allows **one attempt**; a second one is rejected. To allow more attempts for specific assessments, list their content IDs in `MULTI_ATTEMPT_ASSESSMENT_IDS` (comma-separated). Assessments inside a course or unit allow any number of attempts; the best score is used.
+A **standalone** assessment (where `courseId`, `unitId` and `contentId` are the same) allows **one attempt**; a second one is rejected. By default the Second Chance Program Eligibility Tests allow more attempts (built-in list in `src/modules/tracking_assessment/multi-attempt-assessments.ts`). Set `MULTI_ATTEMPT_ASSESSMENT_IDS` (comma-separated) to replace that list. Assessments inside a course or unit allow any number of attempts; the best score is used.
 
 ### Telemetry (optional)
 `POST /v1/tracking/telemetry` receives Sunbird player telemetry events. Storing them is switched on and off with one setting in `.env`:
